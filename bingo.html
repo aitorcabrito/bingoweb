@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Bingo 1-90</title>
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; display:flex; flex-direction:column; align-items:center; padding:12px; background:#f8fafc; }
+  .container{ max-width:920px; width:100%; display:flex; flex-direction:column; align-items:center; gap:12px }
+  .controls{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:center }
+  button{ padding:8px 14px; font-size:16px; border-radius:6px; cursor:pointer }
+  .btn-active{ background:#ffd17a }
+  .big-number{ width:680px; max-width:100%; height:120px; display:flex; align-items:center; justify-content:center; font-size:64px; font-weight:800; background:#fff; border-radius:8px; border:1px solid #e0e7ef }
+  .board { display:grid; grid-template-columns: repeat(10, 60px); gap:10px; justify-content:center; width:100%; max-width:740px }
+  .cell { width:60px; height:60px; display:flex; align-items:center; justify-content:center; border-radius:50%; background:white; border:2px solid #ddd; font-weight:700; color:#222; box-shadow: 0 4px 10px rgba(0,0,0,0.06); user-select:none; touch-action: manipulation; }
+  .cell.marked { background:#c8f7c8; color:#045a04; border-color:#7bd57b }
+  /* Línea: azul clarito */
+  .cell.line-marked { background:#d9eefc; color:#004a7a; border-color:#7fbbe6 }
+  .cell.current { background:#ffd17a; color:#6a3d00; transform:scale(1.06); box-shadow:0 6px 18px rgba(0,0,0,0.12) }
+  .time-control { display:flex; align-items:center; gap:6px }
+  .time-control input[type=number]{ width:64px; padding:6px; font-size:16px; text-align:center }
+  .time-control button{ padding:6px 8px }
+  @media (max-width:720px){ .board{ grid-template-columns: repeat(10, minmax(40px,1fr)); gap:8px } .cell{ width:40px; height:40px; } .big-number{ height:92px; font-size:48px } }
+  @media (max-width:480px){ .board{ grid-template-columns: repeat(5, minmax(44px,1fr)); gap:8px } .cell{ width:44px; height:44px; font-size:14px } .big-number{ height:86px; font-size:42px } .controls button{ padding:8px 10px; font-size:14px } }
+  .footer{ width:100%; max-width:920px; display:flex; flex-direction:column; gap:8px; font-size:14px; color:#333 }
+  .stats { width:100%; display:flex; flex-direction:column; gap:6px; background:#fff; padding:10px; border-radius:8px; border:1px solid #e6eef7 }
+  .stats h3{ margin:0 0 6px 0; font-size:16px }
+  .stats-list{ display:flex; flex-wrap:wrap; gap:6px }
+  .stat-item{ display:flex; align-items:center; gap:8px; padding:6px 8px; background:#f5fbff; border-radius:6px; cursor:pointer; border:1px solid #e1f0fb }
+  .stat-num{ font-weight:800; min-width:28px; text-align:center }
+  .stat-count{ background:#e8f6ff; padding:3px 6px; border-radius:6px; font-size:13px; color:#036; }
+</style>
+</head>
+<body>
+  <div class="container">
+    <h1>Tablero 1–90</h1>
+    <div class="controls">
+      <button id="startBtn">Iniciar</button>
+      <button id="stopBtn" disabled>Parar</button>
+      <button id="resetBtn">Reiniciar</button>
+      <button id="lineBtn">Línea</button>
+      <button id="bingoBtn">Bingo</button>
+      <div class="time-control" title="Segundos entre números">
+        <label for="secondsInput">Segundos:</label>
+        <button id="incSec" aria-label="Aumentar">▲</button>
+        <input id="secondsInput" type="number" min="1" step="1" value="5" />
+        <button id="decSec" aria-label="Disminuir">▼</button>
+      </div>
+      <button id="clearStatsBtn">Borrar estadísticas</button>
+    </div>
+    <div id="big" class="big-number" aria-live="polite">--</div>
+    <div id="board" class="board" aria-label="Tablero de números"></div>
+    <div class="footer">
+      <div class="footer-top" style="display:flex;justify-content:space-between;width:100%;max-width:920px">
+        <div>Sacados: <span id="historyCount">0</span>/90</div>
+        <div><small id="lastList"></small></div>
+      </div>
+      <div class="stats" id="stats">
+        <h3>Top 20 números más salidos</h3>
+        <div class="stats-list" id="statsList"></div>
+      </div>
+    </div>
+  </div>
+<script>
+  const total = 90;
+  let deck = [];
+  let index = 0;
+  let running = false;
+  let markTimeout = null;
+  let current = null;
+  let drawn = []; // números que ya han sido marcados (ordenados)
+  let counts = new Array(total+1).fill(0); // 1..90
+
+  const boardEl = document.getElementById('board');
+  const bigEl = document.getElementById('big');
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const resetBtn = document.getElementById('resetBtn');
+  const lineBtn = document.getElementById('lineBtn');
+  const bingoBtn = document.getElementById('bingoBtn');
+  const historyCount = document.getElementById('historyCount');
+  const lastList = document.getElementById('lastList');
+  const secondsInput = document.getElementById('secondsInput');
+  const incSec = document.getElementById('incSec');
+  const decSec = document.getElementById('decSec');
+  const statsList = document.getElementById('statsList');
+  const clearStatsBtn = document.getElementById('clearStatsBtn');
+
+  // Voz preferida (no podemos imitar exactamente a una persona famosa)
+  let preferredVoice = null;
+  function loadVoices(){
+    if(!window.speechSynthesis) return;
+    const voices = window.speechSynthesis.getVoices();
+    preferredVoice = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('es')) || voices[0] || null;
+  }
+  if(window.speechSynthesis){ loadVoices(); window.speechSynthesis.onvoiceschanged = loadVoices; }
+
+  // Persistencia de estadísticas
+  const STATS_KEY = 'bingo_counts_v1';
+  function saveStats(){
+    try{ localStorage.setItem(STATS_KEY, JSON.stringify(counts)); }catch(e){ /* ignore */ }
+  }
+  function loadStats(){
+    try{
+      const raw = localStorage.getItem(STATS_KEY);
+      if(raw){
+        const arr = JSON.parse(raw);
+        if(Array.isArray(arr) && arr.length === total+1){ counts = arr; }
+      }
+    }catch(e){ /* ignore */ }
+  }
+
+  function buildBoard(){
+    boardEl.innerHTML = '';
+    for(let i=1;i<=total;i++){
+      const d = document.createElement('div');
+      d.className = 'cell';
+      d.id = 'cell-' + i;
+      d.textContent = i;
+      d.addEventListener('click', ()=>{ flashNumber(i); });
+      boardEl.appendChild(d);
+    }
+  }
+
+  function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j = Math.floor(Math.random()*(i+1)); [a[i],a[j]] = [a[j],a[i]]; } return a; }
+  function getDelayMs(){ const v = parseFloat(secondsInput.value); if(isNaN(v) || v < 0.2) return 5000; return Math.max(0.2, v) * 1000; }
+
+  function speakNumber(n){
+    try{
+      if(window.speechSynthesis){
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(n.toString());
+        if(preferredVoice) u.voice = preferredVoice;
+        u.lang = preferredVoice && preferredVoice.lang ? preferredVoice.lang : 'es-ES';
+        u.rate = 0.9; u.pitch = 0.6;
+        window.speechSynthesis.speak(u);
+      }
+    }catch(e){ console.warn('Speech error', e) }
+  }
+
+  function loadState(){ loadStats(); updateStats(); }
+
+  function updateStats(){
+    // build array [n, count]
+    const arr = [];
+    for(let i=1;i<=total;i++) arr.push({n:i, c: counts[i]});
+    arr.sort((a,b)=> b.c - a.c || a.n - b.n);
+    const top = arr.slice(0,20);
+    statsList.innerHTML = '';
+    top.forEach(it => {
+      const el = document.createElement('div'); el.className = 'stat-item';
+      el.title = `Número ${it.n} — ${it.c} veces`;
+      el.innerHTML = `<div class="stat-num">${it.n}</div><div class="stat-count">${it.c}</div>`;
+      el.addEventListener('click', ()=>{ flashNumber(it.n); });
+      statsList.appendChild(el);
+    });
+  }
+
+  function flashNumber(n){
+    const el = document.getElementById('cell-' + n);
+    if(!el) return;
+    el.classList.add('current');
+    setTimeout(()=> el.classList.remove('current'), 700);
+    // scroll into view on small screens
+    el.scrollIntoView({behavior:'smooth', block:'center', inline:'center'});
+  }
+
+  function initDeck(){
+    deck = [];
+    for(let i=1;i<=total;i++) deck.push(i);
+    shuffle(deck);
+    index = 0; drawn = [];
+    historyCount.textContent = 0; lastList.textContent = '';
+    document.querySelectorAll('.cell').forEach(c => c.classList.remove('marked','current','line-marked'));
+    current = null; bigEl.textContent = '--'; startBtn.disabled = false; stopBtn.disabled = true; running = false;
+    if(markTimeout){ clearTimeout(markTimeout); markTimeout = null }
+    if(window.speechSynthesis) window.speechSynthesis.cancel();
+  }
+
+  function applyLineToDrawn(){ drawn.forEach(n => { const el = document.getElementById('cell-' + n); if(el){ el.classList.add('line-marked'); el.classList.remove('current'); } }); }
+
+  function registerDrawn(n){ if(!drawn.includes(n)) drawn.push(n); counts[n] = (counts[n]||0) + 1; saveStats(); updateStats(); }
+
+  function showNext(){
+    if(index >= deck.length){ bigEl.textContent = 'FIN'; startBtn.disabled = false; stopBtn.disabled = true; running = false; current = null; if(window.speechSynthesis) window.speechSynthesis.cancel(); return; }
+    current = deck[index++]; document.querySelectorAll('.cell.current').forEach(n => n.classList.remove('current'));
+    const cell = document.getElementById('cell-' + current); if(cell) cell.classList.add('current');
+    bigEl.textContent = current; historyCount.textContent = index; lastList.textContent = (lastList.textContent? lastList.textContent + ', ' : '') + current;
+    speakNumber(current);
+    if(markTimeout) { clearTimeout(markTimeout); markTimeout = null }
+    markTimeout = setTimeout(()=>{
+      if(cell){ cell.classList.remove('current'); if(!cell.classList.contains('line-marked')){ cell.classList.add('marked'); } }
+      registerDrawn(current);
+      current = null; markTimeout = null; if(running) setTimeout(()=> showNext(), 200);
+    }, getDelayMs());
+  }
+
+  function start(){ if(running) return; if(index >= deck.length){ initDeck(); } running = true; startBtn.disabled = true; stopBtn.disabled = false; if(current === null){ showNext(); } else { const cell = document.getElementById('cell-' + current); if(markTimeout) clearTimeout(markTimeout); markTimeout = setTimeout(()=>{ if(cell){ cell.classList.remove('current'); if(!cell.classList.contains('line-marked')) cell.classList.add('marked'); } registerDrawn(current); current = null; markTimeout = null; if(running) setTimeout(()=> showNext(), 200); }, getDelayMs()); } }
+
+  function stop(){ if(!running) return; running = false; startBtn.disabled = false; stopBtn.disabled = true; if(markTimeout) { clearTimeout(markTimeout); markTimeout = null } if(window.speechSynthesis) window.speechSynthesis.cancel(); }
+
+  function onReset(){ initDeck(); }
+  function onLine(){ if(drawn.length === 0) return; applyLineToDrawn(); lineBtn.classList.add('btn-active'); }
+  function onBingo(){ bingoBtn.classList.add('btn-active'); }
+
+  function onClearStats(){ counts = new Array(total+1).fill(0); saveStats(); updateStats(); }
+
+  startBtn.addEventListener('click', ()=>{ if(deck.length === 0 || index >= deck.length) initDeck(); start(); });
+  stopBtn.addEventListener('click', stop); resetBtn.addEventListener('click', onReset); lineBtn.addEventListener('click', onLine); bingoBtn.addEventListener('click', onBingo); clearStatsBtn.addEventListener('click', onClearStats);
+  incSec.addEventListener('click', ()=>{ secondsInput.value = Math.max(1, parseInt(secondsInput.value || '5') + 1) }); decSec.addEventListener('click', ()=>{ secondsInput.value = Math.max(1, parseInt(secondsInput.value || '5') - 1) }); secondsInput.addEventListener('change', ()=>{ if(parseFloat(secondsInput.value) < 0.2) secondsInput.value = 0.2 });
+  window.addEventListener('keydown',(e)=>{ if(e.code === 'Space'){ e.preventDefault(); if(running) stop(); else start(); } });
+
+  // Inicializar
+  buildBoard(); loadState(); initDeck();
+</script>
+</body>
+</html>
